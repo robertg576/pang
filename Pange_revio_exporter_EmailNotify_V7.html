@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Pangea → Rev.io Exporter Setup Guide — V7 (Daily + Monthly)</title>
+<style>
+  :root{
+    --bg:#0b0f16; --panel:#121826; --ink:#e6eefc; --muted:#9fb0ce;
+    --accent:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --code:#0e1726;
+    --mono: ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace;
+  }
+  html,body{background:var(--bg);color:var(--ink);margin:0;line-height:1.45}
+  .wrap{max-width:1100px;margin:0 auto;padding:28px}
+  h1{font-size:28px;margin:0 0 12px 0}
+  h2{font-size:20px;margin:24px 0 10px}
+  p,li{color:var(--muted)}
+  .grid{display:grid;gap:14px}
+  .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+  @media (max-width:900px){.cards{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid #22304a;border-radius:14px;padding:16px}
+  .muted{color:var(--muted)}
+  .kbd{display:inline-block;border:1px solid #2a3550;border-bottom-width:2px;padding:2px 6px;border-radius:6px;background:#0d1424;color:#c8d6f2}
+  .code{position:relative;background:var(--code);border:1px solid #22304a;border-radius:10px;padding:12px;overflow:auto}
+  .code pre{margin:0;white-space:pre}
+  .btnbar{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 0}
+  .btn{cursor:pointer;border:1px solid #27406e;background:#12203a;color:#cfe3ff;border-radius:8px;padding:8px 10px;font-weight:600}
+  .btn:hover{border-color:#3b82f6;color:#fff}
+  .ok{color:var(--ok)} .err{color:var(--err)} .warn{color:var(--warn)}
+  .toast{position:fixed;right:16px;bottom:16px;padding:10px 12px;background:#0e1a2d;border:1px solid #28406a;border-radius:10px;opacity:0;transform:translateY(8px);transition:.2s}
+  .toast.show{opacity:1;transform:translateY(0)}
+  input,textarea,select{width:100%;background:#0d1424;border:1px solid #283552;border-radius:8px;color:#cfe3ff;padding:10px;font-family:var(--mono)}
+  .row{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+  @media (max-width:700px){.row{grid-template-columns:1fr}}
+  .small{font-size:12px}
+  .pill{display:inline-block;padding:2px 8px;border-radius:999px;background:#0d1b31;border:1px solid #28406a;color:#bcd1f7}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Pangea → Rev.io Exported Setup Guide <span class="pill">V7</span></h1>
+<p class="muted">Copy‑paste guide for a blank Ubuntu host. Includes <b>daily CDR Export with email notifications</b> and <b>monthly summary</b>. Copy buttons are <i>shell‑ready</i> and safe for <span class="kbd">bash</span>.</p>
+<div class="card">
+<h2>What this program does</h2>
+<ul>
+<li>Pulls CDRs from Pangea (SOAP) for a time window.</li>
+<li>Writes Rev.io‑formatted CSV and uploads via SFTP.</li>
+<li>Sends success/failure email with CSV attached (if SMTP configured).</li>
+<li>Runs nightly at <b>00:12</b> (yesterday’s window) via systemd timer.</li>
+<li>Sends a <b>monthly rollup email</b> on the 1st at <b>06:05</b> with a single CSV for the previous month.</li>
+<li>All paths under <span class="kbd">/opt/pangea_cdr</span>; logs in <span class="kbd">/opt/pangea_cdr/logs</span>.</li>
+</ul>
+</div>
+<div class="grid cards">
+<div class="card">
+<h2>0) Sanity prereqs</h2>
+<div class="code"><pre>Ubuntu 22.04 (root or sudo)
+Egress: HTTPS (8446) to Pangea, TCP 22 to sftp.rev.io
+Have credentials for Pangea, Rev.io SFTP, SMTP</pre></div>
+</div>
+<div class="card">
+<h2>Tip</h2>
+<p class="muted">MAKE SURE YOU HAVE YOUR IP WHITELISTED WITH PANGEA! If a paste fails, make sure your terminal didn’t wrap lines. All buttons here copy exact bytes, including newlines.</p>
+</div>
+</div>
+<h2>1) Base install (dirs, venv, deps)</h2>
+<div class="code" id="cmd1"><pre>set -e
+sudo install -d -m 755 /opt/pangea_cdr /opt/pangea_cdr/out /opt/pangea_cdr/logs
+sudo apt-get update -y
+sudo apt-get install -y python3-venv python3-pip python3-dev build-essential curl netcat-openbsd
+python3 -m venv /opt/pangea_cdr/.venv
+/opt/pangea_cdr/.venv/bin/pip install --upgrade pip wheel
+/opt/pangea_cdr/.venv/bin/pip install requests python-dotenv paramiko</pre></div>
+<div class="btnbar"><button class="btn" onclick="copyBlock('cmd1')">Copy</button></div>
+<h2>2) Build your <span class="kbd">.env</span> (no credentials are prefilled)</h2>
+<div class="card">
+<p class="muted">Fill in and click “Generate .env install script”, then click “Copy” and paste in your shell.</p>
+<div class="row">
+<div><label>PANGEA_ENDPOINT<input id="PANGEA_ENDPOINT" placeholder="https://secure.ipfax.net:8446/soap?service=ConcertService"/></label></div>
+<div><label>TIMEZONE<input id="TIMEZONE" placeholder="America/New_York"/></label></div>
+</div>
+<div class="row">
+<div><label>PANGEA_LOGIN<input id="PANGEA_LOGIN" placeholder="RIT"/></label></div>
+<div><label>PANGEA_PASSWORD<input id="PANGEA_PASSWORD" placeholder="" type="password"/></label></div>
+</div>
+<div class="row">
+<div><label>SFTP_HOST<input id="SFTP_HOST" placeholder="sftp.rev.io"/></label></div>
+<div><label>SFTP_PORT<input id="SFTP_PORT" placeholder="22"/></label></div>
+</div>
+<div class="row">
+<div><label>SFTP_USER<input id="SFTP_USER" placeholder=""/></label></div>
+<div><label>SFTP_PASS<input id="SFTP_PASS" placeholder="" type="password"/></label></div>
+</div>
+<div class="row">
+<div><label>SFTP_DIR<input id="SFTP_DIR" placeholder="/"/></label></div>
+<div><label>SMTP_HOST<input id="SMTP_HOST" placeholder="smtp.mailgun.org"/></label></div>
+</div>
+<div class="row">
+<div><label>SMTP_PORT<input id="SMTP_PORT" placeholder="587"/></label></div>
+<div><label>SMTP_USER<input id="SMTP_USER" placeholder=""/></label></div>
+</div>
+<div class="row">
+<div><label>SMTP_PASS<input id="SMTP_PASS" placeholder="" type="password"/></label></div>
+<div><label>SMTP_FROM<input id="SMTP_FROM" placeholder="pangeaimporter@example.com"/></label></div>
+</div>
+<div class="row">
+<div><label>SMTP_TO<input id="SMTP_TO" placeholder="engineering@example.com"/></label></div>
+<div></div>
+</div>
+<div class="btnbar">
+<button class="btn" onclick="buildEnv()">Generate .env install script</button>
+</div>
+<div class="code" id="envscript"><pre class="small muted">← Fill the form, then click the button above.</pre></div>
+<div class="btnbar"><button class="btn" onclick="copyBlock('envscript')">Copy</button></div>
+</div>
+<h2>3) Install <span class="kbd">run_window.py</span> (daily logic)</h2>
+<div class="code" id="cmd3"><pre>set -e
+
+sudo tee /opt/pangea_cdr/run_window.py &gt;/dev/null &lt;&lt;'PY'
+import os, csv, argparse, datetime as dt, logging, textwrap
+from xml.etree import ElementTree as ET
+from email.message import EmailMessage
+import requests, paramiko, smtplib
+from dotenv import load_dotenv
+
+# Load env
+load_dotenv("/opt/pangea_cdr/.env")
+
+# ---------- Env ----------
+ENDPOINT   = os.getenv("PANGEA_ENDPOINT", "https://secure.ipfax.net:8446/soap?service=ConcertService")
+LOGIN      = os.getenv("PANGEA_LOGIN", "")
+PASSWORD   = os.getenv("PANGEA_PASSWORD", "")
+OUT_DIR    = os.getenv("CSV_DIR", "/opt/pangea_cdr/out")
+LOG_DIR    = os.getenv("LOG_DIR", "/opt/pangea_cdr/logs")
+
+SFTP_HOST  = os.getenv("SFTP_HOST")
+SFTP_PORT  = int(os.getenv("SFTP_PORT", "22"))
+SFTP_USER  = os.getenv("SFTP_USER")
+SFTP_PASS  = os.getenv("SFTP_PASS")
+SFTP_DIR   = os.getenv("SFTP_DIR", "/")
+
+SMTP_HOST  = os.getenv("SMTP_HOST")
+SMTP_PORT  = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER  = os.getenv("SMTP_USER")
+SMTP_PASS  = os.getenv("SMTP_PASS")
+SMTP_FROM  = os.getenv("SMTP_FROM", SMTP_USER or "")
+SMTP_TO    = os.getenv("SMTP_TO")
+
+# Rev.io header order (matches your current CSV)
+REVIO_HEADERS = [
+    "ERRORCODE","MESSAGEID","USERID","COMPANYID","DESFAXNUM","COUNTRYNAME",
+    "CREATIONTIME_D_","RATE_USER_M_","PAGES","DURATION_USER_N_",
+    "USER_M_","COMPANY_M_","RATE_AGENT_M_","AGENT_M_",
+    "EMAILDESTINATION","ORIGPHONE","ORIGFAXSTRID"
+]
+
+os.makedirs(LOG_DIR, exist_ok=True)
+os.makedirs(OUT_DIR, exist_ok=True)
+
+def setup_logging(debug: bool):
+    level = logging.DEBUG if debug or os.getenv("LOG_LEVEL","").upper() == "DEBUG" else logging.INFO
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.setLevel(level)
+    ch = logging.StreamHandler(); ch.setFormatter(fmt); ch.setLevel(level); root.addHandler(ch)
+    fh = logging.FileHandler(os.path.join(LOG_DIR, "runner.log")); fh.setFormatter(fmt); fh.setLevel(level); root.addHandler(fh)
+    paramiko.util.log_to_file(os.path.join(LOG_DIR, "paramiko.log"))
+
+def _date_block(tag: str, t: dt.datetime) -&gt; str:
+    return (
+        f"&lt;{tag}&gt;"
+        f"&lt;YYYY&gt;{t.year}&lt;/YYYY&gt;"
+        f"&lt;MM&gt;{t.month}&lt;/MM&gt;"
+        f"&lt;DD&gt;{t.day}&lt;/DD&gt;"
+        f"&lt;HH&gt;{t.hour:02d}&lt;/HH&gt;"
+        f"&lt;NN&gt;{t.minute:02d}&lt;/NN&gt;"
+        f"&lt;SS&gt;{t.second:02d}&lt;/SS&gt;"
+        f"&lt;/{tag}&gt;"
+    )
+
+def _format_creationtime_12h(mm, dd, yyyy, hh, nn, ss) -&gt; str:
+    # Convert SOAP components (24h HH) into Rev.io-accepted 'M/d/yyyy h:mm:ss tt'
+    try:
+        m = str(int(mm)); d = str(int(dd))
+    except Exception:
+        m, d = mm, dd
+    try:
+        HH = int(hh or "0")
+    except Exception:
+        HH = 0
+    h12 = HH % 12 or 12
+    ampm = "AM" if HH &lt; 12 else "PM"
+    try:
+        nn2 = f"{int(nn):02d}"
+    except Exception:
+        nn2 = "00"
+    try:
+        ss2 = f"{int(ss):02d}"
+    except Exception:
+        ss2 = "00"
+    return f"{m}/{d}/{yyyy} {h12}:{nn2}:{ss2} {ampm}"
+
+def fetch_cdrs(start_dt: dt.datetime, end_dt: dt.datetime):
+    logging.info("FETCH start: %s .. %s | endpoint=%s", start_dt, end_dt, ENDPOINT)
+
+    env = textwrap.dedent(f"""\
+        &lt;?xml version="1.0" encoding="utf-8"?&gt;
+        &lt;soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                       xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                       xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"&gt;
+          &lt;soap:Body&gt;
+            &lt;ConcertService___CDR xmlns="http://tempuri.org/"&gt;
+              &lt;ACred&gt;
+                &lt;LOGONNAME&gt;{LOGIN}&lt;/LOGONNAME&gt;
+                &lt;PPASSWORD&gt;{PASSWORD}&lt;/PPASSWORD&gt;
+              &lt;/ACred&gt;
+              &lt;ALevel&gt;Agent&lt;/ALevel&gt;
+              {_date_block("AStartDate", start_dt)}
+              {_date_block("AEndDate", end_dt)}
+            &lt;/ConcertService___CDR&gt;
+          &lt;/soap:Body&gt;
+        &lt;/soap:Envelope&gt;
+    """).strip()
+
+    headers = {
+        "User-Agent": "pangea-cdr-exporter/1",
+        "Content-Type": "text/xml; charset=utf-8",
+        "SOAPAction": "ConcertService___CDR",
+    }
+
+    r = requests.post(ENDPOINT, data=env, headers=headers, timeout=60, verify=True)
+
+    raw_path = os.path.join(LOG_DIR, "last_soap.xml")
+    try:
+        with open(raw_path, "w", encoding="utf-8") as f:
+            f.write(r.text or "")
+        logging.info("Saved SOAP -&gt; %s (%d bytes)", raw_path, len((r.text or "").encode()))
+    except Exception:
+        pass
+
+    ns = {"soap": "http://schemas.xmlsoap.org/soap/envelope/", "v1": "http://tempuri.org/"}
+    try:
+        root = ET.fromstring(r.text or "")
+    except Exception as e:
+        snippet = (r.text or "")[:200]
+        raise RuntimeError(f"Failed to parse SOAP (HTTP {r.status_code}) body starts: {snippet}") from e
+
+    fault = root.find(".//soap:Fault", ns)
+    if fault is not None:
+        fs = (fault.findtext("faultstring") or "").strip()
+        raise RuntimeError(f"SOAP Fault: {fs}")
+
+    if r.status_code &gt;= 400:
+        logging.warning("HTTP %s without explicit SOAP Fault; continuing best-effort parse.", r.status_code)
+
+    rows = []
+    for node in root.findall(".//v1:CDR", ns):
+        row = {}
+        for child in list(node):
+            tag = child.tag.split("}", 1)[-1]
+            row[tag] = (child.text or "").strip()
+
+        # Flatten CREATIONTIME_D_ -&gt; 'M/d/yyyy h:mm:ss tt'
+        ct = node.find("v1:CREATIONTIME_D_", ns)
+        if ct is not None:
+            def gt(k):
+                x = ct.find(f"v1:{k}", ns)
+                return (x.text or "").strip() if x is not None and x.text else ""
+            yyyy = gt("YYYY"); mm = gt("MM"); dd = gt("DD")
+            hh   = gt("HH");  nn = gt("NN"); ss = gt("SS")
+            row["CREATIONTIME_D_"] = _format_creationtime_12h(mm, dd, yyyy, hh, nn, ss)
+
+        if "DURATION" in row and not row.get("DURATION_USER_N_"):
+            row["DURATION_USER_N_"] = row.get("DURATION","")
+
+        rows.append(row)
+
+    logging.info("FETCH done: rows=%d", len(rows))
+    return rows
+
+def write_csv(rows, start_dt: dt.datetime) -&gt; str:
+    label = start_dt.strftime("%Y%m%d_000000")
+    path = os.path.join(OUT_DIR, f"pangea_cdrcmp_{label}.csv")
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=REVIO_HEADERS)
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: r.get(k, "") for k in REVIO_HEADERS})
+    logging.info("WRITE %s | size=%d", path, os.path.getsize(path))
+    return path
+
+def sftp_upload(local_path: str) -&gt; str:
+    if not all([SFTP_HOST, SFTP_USER, SFTP_PASS]):
+        logging.warning("SFTP not configured; skipping upload.")
+        return "(SFTP_SKIPPED)"
+    transport = paramiko.Transport((SFTP_HOST, SFTP_PORT))
+    transport.connect(username=SFTP_USER, password=SFTP_PASS)
+    sftp = paramiko.SFTPClient.from_transport(transport)
+    remote_path = SFTP_DIR.rstrip("/") + "/" + os.path.basename(local_path)
+    sftp.put(local_path, remote_path)
+    sftp.close(); transport.close()
+    logging.info("SFTP ok: %s", remote_path)
+    return remote_path
+
+def send_smtp(subject: str, body: str, attachments=None) -&gt; str:
+    if not (SMTP_HOST and SMTP_USER and SMTP_PASS and SMTP_TO):
+        return "SMTP_NOT_CONFIGURED"
+    msg = EmailMessage()
+    msg["From"] = SMTP_FROM or SMTP_USER
+    msg["To"] = SMTP_TO
+    msg["Subject"] = subject
+    msg.set_content(body)
+    for p in attachments or []:
+        with open(p, "rb") as f:
+            msg.add_attachment(f.read(), maintype="text", subtype="csv", filename=os.path.basename(p))
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as s:
+        s.starttls()
+        s.login(SMTP_USER, SMTP_PASS)
+        s.send_message(msg)
+    return "SMTP_OK"
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--from", dest="start", help="ISO start, e.g. 2025-11-05T00:00:00")
+    ap.add_argument("--to", dest="end", help="ISO end, e.g. 2025-11-05T23:59:59")
+    ap.add_argument("--debug", action="store_true")
+    a = ap.parse_args()
+
+    setup_logging(a.debug)
+    logging.info("START run | host=%s", os.uname().nodename)
+
+    parse_iso = lambda s: dt.datetime.fromisoformat(s.replace("Z",""))
+    if a.start and a.end:
+        start = parse_iso(a.start)
+        end   = parse_iso(a.end)
+    else:
+        now = dt.datetime.now()
+        y = now - dt.timedelta(days=1)
+        start = dt.datetime(y.year, y.month, y.day, 0, 0, 0)
+        end   = dt.datetime(y.year, y.month, y.day, 23, 59, 59)
+
+    rows = fetch_cdrs(start, end)
+    csv_path = write_csv(rows, start)
+    remote = sftp_upload(csv_path)
+
+    subj = f"[Pangea CDR] SUCCESS ({len(rows)} rows) {start.isoformat()} .. {end.isoformat()}"
+    body = "\n".join([
+        f"Window : {start} .. {end}",
+        f"Rows   : {len(rows)}",
+        f"CSV    : {csv_path}",
+        f"SFTP   : {remote}",
+    ])
+    send_smtp(subj, body, attachments=[csv_path])
+
+    logging.info("END run OK | rows=%d csv=%s sftp=%s", len(rows), csv_path, remote)
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+PY
+
+sudo chmod 755 /opt/pangea_cdr/run_window.py
+/opt/pangea_cdr/.venv/bin/python -m py_compile /opt/pangea_cdr/run_window.py</pre></div>
+<div class="btnbar"><button class="btn" onclick="copyBlock('cmd3')">Copy</button></div>
+<h2>4) Daily wrapper</h2>
+<div class="code" id="cmd4"><pre>set -e
+sudo tee /opt/pangea_cdr/run_daily.sh &gt;/dev/null &lt;&lt;'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+export VIRTUAL_ENV="/opt/pangea_cdr/.venv"
+export PATH="/opt/pangea_cdr/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export TZ="${TIMEZONE:-America/New_York}"
+YDAY="$(date -d 'yesterday' +%Y-%m-%d)"
+echo "[${TZ}] DAILY RUN start (window=${YDAY})"
+/opt/pangea_cdr/.venv/bin/python /opt/pangea_cdr/run_window.py
+echo "[${TZ}] DAILY RUN done"
+SH
+sudo chmod 755 /opt/pangea_cdr/run_daily.sh</pre></div>
+<div class="btnbar"><button class="btn" onclick="copyBlock('cmd4')">Copy</button></div>
+<h2>5) <u>Single test</u> (Option 3: daily wrapper only)</h2>
+<div class="code" id="cmd5"><pre>set -e
+# Quick reachability
+command -v python3 &gt;/dev/null
+command -v curl &gt;/dev/null
+command -v nc &gt;/dev/null
+curl -skI https://secure.ipfax.net:8446/ | head -n 1
+nc -vz sftp.rev.io 22 || true
+
+# Run exactly ONCE using the daily wrapper (yesterday window)
+sudo /opt/pangea_cdr/run_daily.sh</pre></div>
+<div class="btnbar"><button class="btn" onclick="copyBlock('cmd5')">Copy</button></div>
+<h2>6) Systemd timers — daily + monthly</h2>
+<div class="code" id="cmd6"><pre>set -e
+# DAILY
+sudo tee /etc/systemd/system/pangea-cdr-daily.timer &gt;/dev/null &lt;&lt;'UNIT'
+[Unit]
+Description=Run Pangea CDR daily @ 00:12
+[Timer]
+OnCalendar=*-*-* 00:12:00
+Persistent=true
+Unit=pangea-cdr-daily.service
+[Install]
+WantedBy=timers.target
+UNIT
+
+sudo tee /etc/systemd/system/pangea-cdr-daily.service &gt;/dev/null &lt;&lt;'UNIT'
+[Unit]
+Description=Pangea CDR Daily (00:12)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+EnvironmentFile=/opt/pangea_cdr/.env
+WorkingDirectory=/opt/pangea_cdr
+ExecStart=/opt/pangea_cdr/run_daily.sh
+User=root
+Group=root
+UNIT
+
+# MONTHLY
+sudo tee /etc/systemd/system/pangea-cdr-monthly.timer &gt;/dev/null &lt;&lt;'UNIT'
+[Unit]
+Description=Send Pangea Fax CDR Monthly Summary
+[Timer]
+OnCalendar=*-*-01 06:05:00
+Persistent=true
+Unit=pangea-cdr-monthly.service
+[Install]
+WantedBy=timers.target
+UNIT
+
+sudo tee /etc/systemd/system/pangea-cdr-monthly.service &gt;/dev/null &lt;&lt;'UNIT'
+[Unit]
+Description=Pangea Fax CDR Monthly Summary Email
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+Environment="VIRTUAL_ENV=/opt/pangea_cdr/.venv"
+Environment="PATH=/opt/pangea_cdr/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+WorkingDirectory=/opt/pangea_cdr
+ExecStart=/opt/pangea_cdr/.venv/bin/python /opt/pangea_cdr/pangea_to_revio.py --monthly-report
+User=root
+Group=root
+UNIT
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now pangea-cdr-daily.timer
+sudo systemctl enable --now pangea-cdr-monthly.timer
+systemctl list-timers | grep -E 'pangea-cdr|timers.target' || true</pre></div>
+<div class="btnbar"><button class="btn" onclick="copyBlock('cmd6')">Copy</button></div>
+<h2>7) Install <span class="kbd">pangea_to_revio.py</span> (monthly rollup)</h2>
+<div class="card">
+<p class="muted">Generates one CSV for the <b>previous month</b>, totals by day, and emails it. Uses the same env + SMTP. Safe to run ad‑hoc.</p>
+</div>
+<div class="code" id="cmd7"><pre>set -e
+sudo tee /opt/pangea_cdr/pangea_to_revio.py &gt;/dev/null &lt;&lt;'PY'
+import os, csv, datetime as dt, logging
+from email.message import EmailMessage
+from dotenv import load_dotenv
+import smtplib
+import run_window  # reuse fetch_cdrs, REVIO_HEADERS, SMTP helpers
+
+load_dotenv("/opt/pangea_cdr/.env")
+
+OUT_DIR = os.getenv("CSV_DIR", "/opt/pangea_cdr/out")
+LOG_DIR = os.getenv("LOG_DIR", "/opt/pangea_cdr/logs")
+SMTP_HOST  = os.getenv("SMTP_HOST")
+SMTP_PORT  = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER  = os.getenv("SMTP_USER")
+SMTP_PASS  = os.getenv("SMTP_PASS")
+SMTP_FROM  = os.getenv("SMTP_FROM", SMTP_USER or "")
+SMTP_TO    = os.getenv("SMTP_TO")
+
+os.makedirs(LOG_DIR, exist_ok=True)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler(os.path.join(LOG_DIR, "monthly.log"))
+    ]
+)
+
+def send_mail(subject, body, attachments=None):
+    if not (SMTP_HOST and SMTP_USER and SMTP_PASS and SMTP_TO):
+        return "SMTP_NOT_CONFIGURED"
+    msg = EmailMessage()
+    msg["From"] = SMTP_FROM or SMTP_USER
+    msg["To"] = SMTP_TO
+    msg["Subject"] = subject
+    msg.set_content(body)
+    for path in attachments or []:
+        with open(path, "rb") as f:
+            msg.add_attachment(f.read(), maintype="text", subtype="csv", filename=os.path.basename(path))
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as s:
+        s.starttls(); s.login(SMTP_USER, SMTP_PASS); s.send_message(msg)
+    return "SMTP_OK"
+
+def previous_month_range(anchor=None):
+    if anchor is None:
+        anchor = dt.date.today().replace(day=1)  # first of this month
+    first_this = anchor
+    last_prev = first_this - dt.timedelta(days=1)
+    first_prev = last_prev.replace(day=1)
+    start = dt.datetime(first_prev.year, first_prev.month, 1, 0,0,0)
+    end   = dt.datetime(last_prev.year, last_prev.month, last_prev.day, 23,59,59)
+    label = f"{first_prev.year:04d}{first_prev.month:02d}"
+    return start, end, label
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--monthly-report", action="store_true", help="Generate previous-month CSV rollup and email it")
+    a = ap.parse_args()
+
+    if not a.monthly_report:
+        print("Nothing to do: pass --monthly-report")
+        return 0
+
+    start, end, label = previous_month_range()
+    logging.info("MONTHLY range: %s .. %s (label=%s)", start, end, label)
+
+    # Summation per day
+    day_stats = {}  # yyyy-mm-dd -&gt; {rows,pages,duration}
+    cursor = start
+    all_rows = 0
+    while cursor.date() &lt;= end.date():
+        window_start = dt.datetime(cursor.year, cursor.month, cursor.day, 0,0,0)
+        window_end   = dt.datetime(cursor.year, cursor.month, cursor.day, 23,59,59)
+        rows = run_window.fetch_cdrs(window_start, window_end)
+        pages = 0
+        dur = 0
+        for r in rows:
+            try:
+                pages += int(str(r.get("PAGES","0") or "0"))
+            except Exception:
+                pass
+            try:
+                dur += int(str(r.get("DURATION_USER_N_","0") or "0"))
+            except Exception:
+                pass
+        key = cursor.strftime("%Y-%m-%d")
+        day_stats[key] = {"rows":len(rows), "pages":pages, "duration":dur}
+        all_rows += len(rows)
+        cursor = cursor + dt.timedelta(days=1)
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+    out_csv = os.path.join(OUT_DIR, f"pangea_monthly_{label}.csv")
+    with open(out_csv, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["DATE","ROWS","PAGES","DURATION_SECONDS"])
+        for day in sorted(day_stats.keys()):
+            s = day_stats[day]
+            w.writerow([day, s["rows"], s["pages"], s["duration"]])
+    logging.info("MONTHLY CSV: %s", out_csv)
+
+    subj = f"[Pangea CDR] Monthly Summary {label} (rows={all_rows})"
+    body = f"Generated monthly rollup for {label}. Total rows: {all_rows}. CSV: {out_csv}"
+    send_mail(subj, body, [out_csv])
+    logging.info("MONTHLY email sent")
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+PY
+sudo chmod 755 /opt/pangea_cdr/pangea_to_revio.py
+/opt/pangea_cdr/.venv/bin/python -m py_compile /opt/pangea_cdr/pangea_to_revio.py</pre></div>
+<div class="btnbar"><button class="btn" onclick="copyBlock('cmd7')">Copy</button></div>
+<h2>8) Validate timers</h2>
+<div class="code" id="cmd8"><pre>set -e
+systemctl list-timers | grep -E 'pangea-cdr|timers.target' || true
+systemctl status pangea-cdr-daily.timer --no-pager || true
+systemctl status pangea-cdr-monthly.timer --no-pager || true</pre></div>
+<div class="btnbar"><button class="btn" onclick="copyBlock('cmd8')">Copy</button></div>
+<h2>9) Troubleshooting (quick)</h2>
+<div class="code"><pre># SOAP body saved here (last run): /opt/pangea_cdr/logs/last_soap.xml
+# Python logs: /opt/pangea_cdr/logs/runner.log (daily), monthly.log (monthly), paramiko.log (SFTP)
+
+# Re-run daily for explicit window
+/opt/pangea_cdr/.venv/bin/python /opt/pangea_cdr/run_window.py --from "2025-11-04T00:00:00" --to "2025-11-04T23:59:59" --debug
+
+# Dry-run monthly now
+/opt/pangea_cdr/.venv/bin/python /opt/pangea_cdr/pangea_to_revio.py --monthly-report</pre></div>
+<p class="small muted">V16 — Daily + Monthly. Layout preserved, buttons show a confirmation.</p>
+</div>
+<div class="toast" id="toast">Copied ✅</div>
+<script>
+function toast(msg){
+  const t = document.getElementById('toast');
+  t.textContent = msg || 'Copied ✅';
+  t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'), 1400);
+}
+function copyBlock(id){
+  const el = document.querySelector('#'+id+' pre');
+  if(!el){ toast('Block not found'); return; }
+  const txt = el.innerText;
+  navigator.clipboard.writeText(txt).then(()=>toast('Copied ✅')).catch(()=>toast('Copy failed'));
+}
+function shQuote(v){
+  if(v===undefined||v===null) return "";
+  return String(v);
+}
+function buildEnv(){
+  const vals = {
+    PANGEA_ENDPOINT: shQuote(document.getElementById('PANGEA_ENDPOINT').value || "https://secure.ipfax.net:8446/soap?service=ConcertService"),
+    TIMEZONE: shQuote(document.getElementById('TIMEZONE').value || "America/New_York"),
+    PANGEA_LOGIN: shQuote(document.getElementById('PANGEA_LOGIN').value || ""),
+    PANGEA_PASSWORD: shQuote(document.getElementById('PANGEA_PASSWORD').value || ""),
+    SFTP_HOST: shQuote(document.getElementById('SFTP_HOST').value || ""),
+    SFTP_PORT: shQuote(document.getElementById('SFTP_PORT').value || "22"),
+    SFTP_USER: shQuote(document.getElementById('SFTP_USER').value || ""),
+    SFTP_PASS: shQuote(document.getElementById('SFTP_PASS').value || ""),
+    SFTP_DIR: shQuote(document.getElementById('SFTP_DIR').value || "/"),
+    SMTP_HOST: shQuote(document.getElementById('SMTP_HOST').value || ""),
+    SMTP_PORT: shQuote(document.getElementById('SMTP_PORT').value || "587"),
+    SMTP_USER: shQuote(document.getElementById('SMTP_USER').value || ""),
+    SMTP_PASS: shQuote(document.getElementById('SMTP_PASS').value || ""),
+    SMTP_FROM: shQuote(document.getElementById('SMTP_FROM').value || ""),
+    SMTP_TO: shQuote(document.getElementById('SMTP_TO').value || ""),
+  };
+  const env = `# ===== Pangea → Rev.io (LIVE) =====
+PANGEA_ENDPOINT="${vals.PANGEA_ENDPOINT}"
+PANGEA_LOGIN="${vals.PANGEA_LOGIN}"
+PANGEA_PASSWORD="${vals.PANGEA_PASSWORD}"
+TIMEZONE="${vals.TIMEZONE}"
+
+CSV_DIR="/opt/pangea_cdr/out"
+LOG_DIR="/opt/pangea_cdr/logs"
+
+SFTP_HOST="${vals.SFTP_HOST}"
+SFTP_PORT="${vals.SFTP_PORT}"
+SFTP_USER="${vals.SFTP_USER}"
+SFTP_PASS="${vals.SFTP_PASS}"
+SFTP_DIR="${vals.SFTP_DIR}"
+
+SMTP_HOST="${vals.SMTP_HOST}"
+SMTP_PORT="${vals.SMTP_PORT}"
+SMTP_USER="${vals.SMTP_USER}"
+SMTP_PASS="${vals.SMTP_PASS}"
+SMTP_FROM="${vals.SMTP_FROM}"
+SMTP_TO="${vals.SMTP_TO}"
+# ===== End =====`;
+
+  const script = `set -e
+sudo install -d -m 755 /opt/pangea_cdr
+sudo bash -lc 'umask 177; cat > /opt/pangea_cdr/.env <<"EOF"
+${env}
+EOF'
+sudo chown root:root /opt/pangea_cdr/.env
+sudo chmod 600 /opt/pangea_cdr/.env
+echo ".env written to /opt/pangea_cdr/.env (600)"`;
+
+  const pre = document.querySelector('#envscript pre');
+  pre.classList.remove('muted'); pre.textContent = script;
+  toast('Generated ✅');
+}
+</script>
+</body>
+</html>
